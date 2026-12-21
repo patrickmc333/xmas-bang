@@ -141,19 +141,19 @@ function checkOver(S) {
 }
 
 // Returns an error message, or null.
-export function recordBang(S, target, by) {
+export function recordBang(S, target, by, self = false) {
   const h = hunterOf(S, target);
   if (h === undefined) return 'Nobody is hunting that person.';
   pushUndo(S, `Bang on ${pname(S, target)}`);
   const word = curWord(S, h).w;
   S.hunts[h].status = 'banged'; S.hunts[h].closedAt = now();
-  S.log.push({ type: 'bang', t: now(), hunter: h, target, by, word });
+  S.log.push({ type: 'bang', t: now(), hunter: h, target, by, word, ...(self ? { self: true } : {}) });
   checkOver(S);
   return null;
 }
 
 // Returns the result, or null when nobody is hunting the caller.
-export function recordCallout(S, caller, accused, guess) {
+export function recordCallout(S, caller, accused, guess, self = false) {
   const h = hunterOf(S, caller);
   if (h === undefined) return null;
   const H = S.hunts[h];
@@ -163,7 +163,7 @@ export function recordCallout(S, caller, accused, guess) {
   let res;
   if (correct) {
     H.wordIdx++;
-    S.log.push({ type: 'callout', t: now(), caller, accused, hunter: h, correct: true, word, n: H.wordIdx });
+    S.log.push({ type: 'callout', t: now(), caller, accused, hunter: h, correct: true, word, n: H.wordIdx, ...(self ? { self: true } : {}) });
     res = { correct: true, word, hunter: h, caller, backup: H.wordIdx, blown: false };
     if (H.wordIdx >= H.words.length) {
       H.status = 'blown'; H.closedAt = now();
@@ -172,7 +172,7 @@ export function recordCallout(S, caller, accused, guess) {
     }
   } else {
     S.callouts[caller] = Math.max(0, (S.callouts[caller] ?? MAX_CALLOUTS) - 1);
-    S.log.push({ type: 'callout', t: now(), caller, accused, correct: false, left: S.callouts[caller] });
+    S.log.push({ type: 'callout', t: now(), caller, accused, correct: false, left: S.callouts[caller], ...(self ? { self: true } : {}) });
     res = { correct: false, caller, left: S.callouts[caller] };
   }
   checkOver(S);
@@ -202,11 +202,13 @@ export function cardView(S, i) {
   const lead = frontOf(S, i);
   const L = S.hunts[lead];
   const helping = H.status !== 'open' && lead !== i && L && L.status === 'open'
-    ? { lead: pname(S, lead), target: pname(S, L.target), word: curWord(S, lead), wordNo: L.wordIdx + 1, total: L.words.length }
+    ? { lead: pname(S, lead), target: pname(S, L.target), targetIdx: L.target, word: curWord(S, lead), wordNo: L.wordIdx + 1, total: L.words.length }
     : null;
   return {
-    v: STATE_V, game: S.id, phase: S.phase, name: pname(S, i),
-    status: H.status, target: pname(S, H.target), word,
+    v: STATE_V, game: S.id, phase: S.phase, name: pname(S, i), me: i,
+    players: S.players.map((p) => p.name),
+    hunted: hunterOf(S, i) !== undefined,
+    status: H.status, target: pname(S, H.target), targetIdx: H.target, word,
     wordNo: Math.min(H.wordIdx, H.words.length - 1) + 1, total: H.words.length,
     burned: H.words.slice(0, H.wordIdx).map((x) => x.w),
     bangedBy: bangedBy ? pname(S, bangedBy.by) : null,
@@ -217,3 +219,58 @@ export function cardView(S, i) {
   };
 }
 export const cardViews = (S) => (S.phase === 'setup' ? [] : S.players.map((_, i) => ({ token: S.tokens[i], view: cardView(S, i) })));
+
+// ---------- self-serve claims from player cards ----------
+export const tokenOwner = (S, token) => { const k = Object.keys(S.tokens || {}).find((i) => S.tokens[i] === token); return k === undefined ? -1 : +k; };
+export const CLAIMS_KEEP = 300;
+
+// Checks one claim against the game as it is now. Returns { ok, reason } without changing anything.
+export function checkClaim(S, i, kind, payload) {
+  if (S.phase !== 'play') return { ok: false, reason: "The game isn't running." };
+  if (i < 0 || !S.hunts[i]) return { ok: false, reason: 'That card is from an old deal.' };
+  if (kind === 'bang') {
+    const lead = frontOf(S, i), L = S.hunts[lead];
+    if (!L || L.status !== 'open') return { ok: false, reason: 'Your team has no hunt left.' };
+    if (L.target !== payload?.target) return { ok: false, reason: `Your team isn't hunting ${pname(S, payload?.target)} any more. Someone may have got there first.` };
+    return { ok: true, lead, target: L.target };
+  }
+  if (kind === 'callout') {
+    const a = payload?.accused, guess = String(payload?.guess ?? '').trim();
+    if (hunterOf(S, i) === undefined) return { ok: false, reason: 'Nobody is hunting you any more.' };
+    if ((S.callouts[i] ?? MAX_CALLOUTS) <= 0) return { ok: false, reason: "You've no call-outs left." };
+    if (!Number.isInteger(a) || a === i || !S.players[a]) return { ok: false, reason: 'Pick someone else to accuse.' };
+    if (!guess) return { ok: false, reason: 'Type the word you think they want.' };
+    return { ok: true, accused: a, guess: guess.slice(0, 40) };
+  }
+  return { ok: false, reason: 'Unknown claim.' };
+}
+
+// Applies one claim. Returns { status: 'applied' | 'rejected', result } for the player's card.
+// The outcome is kept in S.claimOut, so a claim seen twice (say, after a reload
+// before the save went through) is re-reported, never re-applied.
+export function applyClaim(S, claim) {
+  S.claimOut = S.claimOut || {};
+  if (S.claimOut[claim.id]) return S.claimOut[claim.id];
+  const i = tokenOwner(S, claim.token);
+  const c = checkClaim(S, i, claim.kind, claim.payload);
+  let out;
+  if (!c.ok) out = { status: 'rejected', result: { reason: c.reason } };
+  else if (claim.kind === 'bang') {
+    const word = curWord(S, c.lead).w;
+    recordBang(S, c.target, i, true);
+    out = { status: 'applied', result: { target: pname(S, c.target), word } };
+  } else {
+    const r = recordCallout(S, i, c.accused, c.guess, true);
+    out = { status: 'applied', result: r.correct
+      ? { correct: true, accused: pname(S, c.accused), word: r.word, blown: r.blown }
+      : { correct: false, accused: pname(S, c.accused), left: r.left } };
+  }
+  return keepClaim(S, claim.id, out);
+}
+export function keepClaim(S, id, out) {
+  S.claimOut = S.claimOut || {};
+  S.claimOut[id] = out;
+  const ids = Object.keys(S.claimOut).map(Number).sort((x, y) => x - y);
+  for (const old of ids.slice(0, Math.max(0, ids.length - CLAIMS_KEEP))) delete S.claimOut[old];
+  return out;
+}

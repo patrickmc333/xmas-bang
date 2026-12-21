@@ -277,3 +277,15 @@ body.tvmode { overflow: hidden; }
 .tv-teams { overflow: hidden; }
 .tv-wait { max-width: 640px; margin: 10vh auto; font-size: 1.4rem; }
 @media (max-width: 900px) { .tv-grid { grid-template-columns: 1fr; overflow-y: auto; } body.tvmode { overflow: auto; } .tv { height: auto; } }
+
+/* ---------- self-serve claims ---------- */
+.cardactions { display: grid; gap: 10px; margin: 0 0 14px; }
+.cardactions .btn.huge { font-size: 1.25rem; }
+.cardactions .btn small { display: inline; }
+.claims { border-color: var(--gold); }
+.claim { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid rgba(45, 93, 72, .5); }
+.claim > div { flex: 1; }
+.claim:last-child { border-bottom: 0; }
+.bad { color: var(--bad); }
+.switch { display: flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; }
+.switch input { width: 22px; height: 22px; accent-color: var(--red); }

@@ -9,7 +9,7 @@ Static site on GitHub Pages + Supabase (its own `xmas-bang` project; `cork-12-pu
 | URL | Who | What |
 |---|---|---|
 | `/` | everyone | Live board: stats, awards, teams, scoreboard, feed. Rules tab. |
-| `/#t=<token>` | one player | Their secret card (hold to reveal). Updates by itself. Board + Rules tabs. |
+| `/#t=<token>` | one player | Their secret card (hold to reveal). Updates by itself. **💥 I got them!** and **🗣 Call-out** buttons. Board + Rules tabs. |
 | `/#host` | host only | Setup → deal → send links → run the game. Needs the host code. |
 | `/#tv` | the telly | Big-screen board. Flashes BANG! on every bang. |
 | `/?mock` | testing | Same site against a fake in-browser backend. Host code `test`. |
@@ -22,6 +22,7 @@ Static site on GitHub Pages + Supabase (its own `xmas-bang` project; `cork-12-pu
   - `bang_secret.state`: the full game, readable only with the host code (`bang_load`).
   - `bang_cards`: one row per player, keyed by a random 128-bit token. Readable only by that token (`bang_card`). It holds the live word and burned words, never the sealed backups.
 - Phones subscribe to `bang_game` over Realtime and re-fetch on every change. A 25-second poll and a re-fetch when the tab regains focus cover sleeping phones.
+- **Self-serve:** a card files a claim (`bang_claim`, by its token) for a bang on its team's current target, or a call-out (accused + guess). Each claim bumps `bang_game.claims`, so the host hears about it over Realtime (with an 8-second poll as a fallback). The host device applies it with the game logic (`applyClaim`), and resolves it in the same `bang_save` that stores the result, so it can't apply twice. Bangs count straight away unless **Approve each bang** is on. Call-outs are always checked automatically. A card's claims only apply while the host has the site open; until then they wait, and the card says so.
 - Saves carry a version number, so a second host device can't silently overwrite the first.
 - The host code is stored as a SHA-256 hash. A wrong code waits 1 second, to slow down guessing.
 
@@ -35,7 +36,8 @@ Static site on GitHub Pages + Supabase (its own `xmas-bang` project; `cork-12-pu
 | `words.js` | Word bank |
 | `api.js` | Supabase client and the `?mock` fake |
 | `config.js` | Supabase URL and publishable key (public by design) |
-| `sql/schema.sql` | Tables, RLS and functions. Safe to re-run. |
+| `sql/schema.sql` | Full schema: tables, RLS, functions. Safe to re-run. |
+| `sql/002_claims.sql` | Adds self-serve claims to a database set up before 2026-12-21's update. |
 | `tests/game.test.mjs` | `node --test tests/` |
 
 ## Setup (once)
@@ -47,6 +49,6 @@ Static site on GitHub Pages + Supabase (its own `xmas-bang` project; `cork-12-pu
 ## On the day
 
 - Before: deal at `/#host`, then send each player their link in a private chat.
-- During: record bangs and call-outs from the **Board** tab.
+- During: players report bangs and call-outs from their cards. Keep the host page open on one device (the TV laptop works) so claims apply within seconds. **Undo** fixes a wrong one, and **Record a Bang** / **Call-out** on the Board tab still work for anyone without their phone.
 - If the host phone dies: open `/#host` on any device and log in with the host code. The game loads from Supabase.
 - After: **More → Reset everything**, then pause the Supabase project.

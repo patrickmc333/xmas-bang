@@ -61,7 +61,7 @@ function logLine(P, e, plain = false) {
   const N = (i) => (plain ? esc(G.pname(P, i)) : `<b>${esc(G.pname(P, i))}</b>`);
   switch (e.type) {
     case 'start': return '🎄 Game on. Cards are live.';
-    case 'bang': return `💥 ${N(e.by)} banged ${N(e.target)} with “${esc(e.word)}”${e.by !== e.hunter ? ` <span class="faint">(helping ${esc(G.pname(P, e.hunter))})</span>` : ''}`;
+    case 'bang': return `💥 ${N(e.by)} banged ${N(e.target)} with “${esc(e.word)}”${e.by !== e.hunter ? ` <span class="faint">(helping ${esc(G.pname(P, e.hunter))})</span>` : ''}${e.self && !plain ? ' <span class="faint" title="Reported from their card">📱</span>' : ''}`;
     case 'callout': return e.correct
       ? `🗣 ${N(e.caller)} caught ${N(e.accused)}: “${esc(e.word)}” burned`
       : `🗣 ${N(e.caller)} called out ${N(e.accused)} and missed <span class="faint">(${e.left} left)</span>`;
@@ -76,9 +76,9 @@ function rulesHTML(forHost = false) {
   <h2>How to play</h2>
   <div class="step"><span class="n">1</span><div><b>Everyone has a secret target and a secret word.</b> Get your target to say your word, naturally, in conversation. When they do, shout <b>“Bang!”</b></div></div>
   <div class="step"><span class="n">2</span><div><b>The hunt.</b> You can't say the word yourself in that conversation, ask them to say it, spell it, or play “what rhymes with…”. Plurals count (<i>penguins</i> = <i>penguin</i>); other words don't (<i>pen</i> ≠ <i>penguin</i>).</div></div>
-  <div class="step"><span class="n">3</span><div><b>Bang on the spot.</b> Call it before the conversation moves on, then tell the host. Missed it? It doesn't count.</div></div>
+  <div class="step"><span class="n">3</span><div><b>Bang on the spot.</b> Call it before the conversation moves on, then tap <b>💥 I got them</b> on your card. Missed it? It doesn't count.</div></div>
   <div class="step"><span class="n">4</span><div><b>Teaming up.</b> Getting banged doesn't knock you out: you keep hunting. Once you bang your target, your own hunt is over and you join their team. Your card shows your team's new target and word. <b>Whoever gets the word out gets the bang</b>, even a helper.</div></div>
-  <div class="step"><span class="n">5</span><div><b>Call-outs (3 each).</b> Think someone's hunting you? Say to them: <b>“You're trying to make me say ___.”</b> One guess, and the host checks it.
+  <div class="step"><span class="n">5</span><div><b>Call-outs (3 each).</b> Think someone's hunting you? Say to them: <b>“You're trying to make me say ___.”</b> Then tap <b>🗣 Call-out</b> on your card, pick them and type the word. One guess: the page checks it.
     <ul><li><b>Right person and right word:</b> that word is burned and the hunter's card opens a harder sealed backup by itself. Right guesses are free.</li>
     <li><b>Wrong:</b> you lose a call-out, and they know you're onto them.</li>
     <li>Burn all ${WORDS_PER_CARD} of a hunter's words and the hunt is <b>blown</b>: no points, you're safe, and their team joins yours.</li></ul></div></div>
@@ -211,9 +211,10 @@ function onBoardChange(before) {
 }
 function subscribeBoard() {
   if (PUB.subscribed) return; PUB.subscribed = true;
-  api.subscribe(() => { loadBoard(); if (route().mode === 'card') loadCard(); if (route().mode === 'host') hostRemoteChange(); });
-  setInterval(() => { if (document.visibilityState === 'visible') { loadBoard(); if (route().mode === 'card') loadCard(); } }, 25000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { loadBoard(); if (route().mode === 'card') loadCard(); } });
+  api.subscribe(() => { loadBoard(); if (route().mode === 'card') { loadCard(); loadClaims(); } if (route().mode === 'host') hostRemoteChange(); });
+  setInterval(() => { if (document.visibilityState === 'visible') { loadBoard(); if (route().mode === 'card') { loadCard(); loadClaims(); } } }, 25000);
+  setInterval(() => { if (document.visibilityState === 'visible' && route().mode === 'host') processClaims(); }, 8000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { loadBoard(); if (route().mode === 'card') { loadCard(); loadClaims(); } if (route().mode === 'host') processClaims(); } });
 }
 
 function renderPublic(tab) {
@@ -258,7 +259,7 @@ function flash(html, type) {
 // ================================================================
 // PLAYER CARD
 // ================================================================
-const CARD = { token: null, view: undefined, loading: false, notice: null };
+const CARD = { token: null, view: undefined, loading: false, notice: null, claims: [], modal: null, pollTimer: null, sending: false };
 const cardKey = (t) => `bang-card:${t}`;
 async function loadCard() {
   if (!CARD.token || CARD.loading) return;
@@ -272,7 +273,8 @@ async function loadCard() {
       const n = cardNotice(seen, v);
       if (n) CARD.notice = n;
       if (v) writeStore(cardKey(CARD.token), v);
-      render();
+      if (!CARD.modal) render();
+      if (v && !CARD.claims.length) loadClaims();
       if (n && navigator.vibrate) navigator.vibrate([60, 40, 60]);
     }
   } catch {
@@ -321,6 +323,89 @@ function cardFaceHTML(v) {
     ${v.burned.length ? `<div class="burned">${v.burned.map((w) => `<s>${esc(w)}</s>`).join(' ')}</div>` : ''}`;
 }
 
+// ---------- card claims ----------
+const seenKey = (t) => `bang-claims-seen:${t}`;
+async function loadClaims() {
+  if (!CARD.token || !CARD.view) return;
+  let list;
+  try { list = await api.claimStatus(CARD.token); } catch { return; }
+  CARD.claims = list || [];
+  const seen = new Set(readStore(seenKey(CARD.token)) || []);
+  let changed = false;
+  for (const c of [...CARD.claims].reverse()) {
+    if (c.status === 'pending' || seen.has(c.id)) continue;
+    seen.add(c.id); changed = true;
+    const n = claimNotice(c);
+    if (n) { CARD.notice = n; if (navigator.vibrate) navigator.vibrate(c.status === 'applied' ? [80, 40, 80] : 120); }
+  }
+  if (changed) writeStore(seenKey(CARD.token), [...seen].slice(-50));
+  clearTimeout(CARD.pollTimer);
+  if (CARD.claims.some((c) => c.status === 'pending')) CARD.pollTimer = setTimeout(() => { loadClaims(); loadCard(); }, 3000);
+  if (route().mode === 'card' && !CARD.modal) render();
+}
+function claimNotice(c) {
+  const r = c.result || {};
+  if (c.status === 'rejected') return { cls: 'red', html: `✋ <b>${c.kind === 'bang' ? "Your bang didn't count." : "Your call-out didn't go through."}</b> ${esc(r.reason === 'old card' ? 'That card is from an old deal.' : r.reason || '')}` };
+  if (c.kind === 'callout') {
+    if (r.correct) return { cls: 'gold', html: `✅ <b>Caught!</b> “${esc(r.word)}” is burned. ${r.blown ? 'That was their last word: the hunt on you is blown and their team joins yours.' : `${esc(r.accused)}'s team has to start on a harder word.`}` };
+    return { cls: 'red', html: `❌ <b>Nope.</b> Wrong person or wrong word, and the page won't say which. You have ${plural(r.left ?? 0, 'call-out')} left.` };
+  }
+  return null; // an applied bang shows through the card itself changing
+}
+const hasPending = () => CARD.claims.some((c) => c.status === 'pending');
+function bangTarget(v) {
+  if (v.status === 'open') return { idx: v.targetIdx, name: v.target, word: v.word.w };
+  if (v.helping) return { idx: v.helping.targetIdx, name: v.helping.target, word: v.helping.word.w };
+  return null;
+}
+function cardActionsHTML(v) {
+  if (v.phase !== 'play') return '';
+  const t = bangTarget(v);
+  const pend = CARD.claims.filter((c) => c.status === 'pending');
+  return `<div class="cardactions">
+    ${pend.length ? `<div class="banner">📨 <b>Sent.</b> ${pend.some((c) => c.kind === 'callout') ? 'Checking your call-out' : 'Your bang goes through'} as soon as the host's phone picks it up…</div>` : ''}
+    ${t ? `<button class="btn primary huge" data-action="card-bang" ${pend.some((c) => c.kind === 'bang') ? 'disabled' : ''}>💥 I got them!</button>` : ''}
+    ${v.hunted ? `<button class="btn big" data-action="card-callout" ${v.callouts > 0 && !pend.some((c) => c.kind === 'callout') ? '' : 'disabled'}>🗣 Call-out <small>&nbsp;${v.callouts} left</small></button>` : ''}
+  </div>`;
+}
+function renderCardModal() {
+  const root = $('#modal-root'), m = CARD.modal, v = CARD.view;
+  if (!m || !v) { root.innerHTML = ''; return; }
+  let head = '', body = '';
+  if (m.type === 'bang') {
+    const t = bangTarget(v);
+    head = '💥 Bang!';
+    body = `<p>Did <b>${esc(t.name)}</b> say “<b>${esc(t.word)}</b>” in normal conversation, and you shouted Bang there and then?</p>
+      <p class="small muted">Plurals count. If you said the word first, it doesn't.</p>
+      <div class="btnrow"><button class="btn ghost" data-action="card-close">Not yet</button><button class="btn primary" data-action="card-bang-send" ${CARD.sending ? 'disabled' : ''}>Yes, it counts!</button></div>`;
+  } else if (m.step === 1) {
+    head = '🗣 Call-out';
+    const others = v.players.map((n, i) => [n, i]).filter(([, i]) => i !== v.me);
+    body = `<p class="muted">Who's trying to get a word out of you?</p>
+      <div class="pick">${others.map(([n, i]) => `<button class="btn" data-action="card-co-pick" data-i="${i}">${esc(n)}</button>`).join('')}</div>`;
+  } else {
+    head = '🗣 Call-out';
+    body = `<p class="muted">Say to <b>${esc(v.players[m.accused])}</b>: “You're trying to make me say…”</p>
+      <input type="text" id="co-guess" placeholder="The word" autocomplete="off" autocapitalize="off" maxlength="40">
+      <p class="small faint">One guess. Right: their word is burned, and it doesn't cost you. Wrong: you lose a call-out (${plural(v.callouts, 'left')}).</p>
+      <div class="btnrow"><button class="btn ghost" data-action="card-co-back">← Back</button><button class="btn primary" data-action="card-co-send" ${CARD.sending ? 'disabled' : ''}>Call it</button></div>`;
+  }
+  root.innerHTML = `<div class="backdrop" data-action="card-close"><div class="sheet" data-action="noop" role="dialog" aria-modal="true">
+    <div class="head"><h2>${head}</h2><button class="iconbtn" data-action="card-close" aria-label="Close">✕</button></div>${body}</div></div>`;
+  $('#co-guess')?.focus();
+}
+async function sendClaim(kind, payload) {
+  if (CARD.sending) return;
+  CARD.sending = true; renderCardModal();
+  try {
+    await api.claim(CARD.token, kind, payload);
+    CARD.modal = null; renderCardModal();
+    toast(kind === 'bang' ? '💥 Sent!' : '🗣 Sent!');
+    await loadClaims();
+  } catch (e) { toast(e.message, true); }
+  finally { CARD.sending = false; renderCardModal(); render(); }
+}
+
 function renderCard() {
   const v = CARD.view;
   let main;
@@ -342,6 +427,7 @@ function renderCard() {
           <div class="face front">${cardFaceHTML(v)}</div>
         </div>
       </div>
+      ${cardActionsHTML(v)}
       <div class="cardmeta">
         <div><span class="v">${v.callouts}</span><span class="l">call-outs left</span></div>
         <div><span class="v">${v.team.length}</span><span class="l">${v.team.length === 1 ? 'solo' : 'on your team'}</span></div>
@@ -374,7 +460,7 @@ function bindHold() {
 // HOST
 // ================================================================
 const HOST_KEY = 'bang-host-v2', CODE_KEY = 'bang-host-code';
-const HOST = { S: null, version: null, dirty: false, rev: 0, code: localStorage.getItem(CODE_KEY), sync: 'idle', ready: false, pushing: false, again: false, retry: null, debounce: null };
+const HOST = { S: null, version: null, dirty: false, rev: 0, resolved: [], pending: [], claimBusy: false, code: localStorage.getItem(CODE_KEY), sync: 'idle', ready: false, pushing: false, again: false, retry: null, debounce: null };
 
 function saveLocal() { writeStore(HOST_KEY, { S: HOST.S, version: HOST.version, dirty: HOST.dirty }); }
 
@@ -403,14 +489,58 @@ async function hostLoad() {
   HOST.ready = true; HOST.sync = HOST.dirty ? 'saving' : 'live';
   saveLocal(); render();
   if (HOST.dirty) push();
+  processClaims();
 }
-// Someone else (another host device) saved: pick it up if we have nothing pending.
+// Something changed on the server: another host device saved, or a card filed a claim.
 async function hostRemoteChange() {
-  if (!HOST.ready || HOST.dirty || HOST.pushing) return;
+  if (!HOST.ready) return;
+  if (!HOST.dirty && !HOST.pushing) {
+    try {
+      const b = await api.board();
+      if (b.version !== HOST.version) await hostLoad();
+    } catch { /* ignore */ }
+  }
+  processClaims();
+}
+
+// Pick up claims filed from player cards, apply them, and resolve them in the next save.
+async function processClaims() {
+  if (!HOST.ready || !HOST.code || HOST.claimBusy || !HOST.S || HOST.S.phase === 'setup') return;
+  HOST.claimBusy = true;
   try {
-    const b = await api.board();
-    if (b.version !== HOST.version) await hostLoad();
-  } catch { /* ignore */ }
+    const list = await api.claimsPending(HOST.code);
+    const S = HOST.S, queued = new Set(HOST.resolved.map((r) => r.id));
+    let changed = false;
+    const waiting = [];
+    for (const c of list) {
+      if (queued.has(c.id)) continue;
+      const known = S.claimOut?.[c.id];
+      if (known) { HOST.resolved.push({ id: c.id, ...known }); changed = true; continue; }
+      if (c.kind === 'bang' && S.settings.approve && S.phase === 'play') { waiting.push(c); continue; }
+      const out = G.applyClaim(S, c);
+      HOST.resolved.push({ id: c.id, ...out }); changed = true;
+      toast(claimToast(S, c, out), out.status === 'rejected');
+    }
+    HOST.pending = waiting;
+    if (changed) commit(); else if (route().mode === 'host' && !UI.modal) render();
+  } catch { /* offline: try again on the next tick */ }
+  finally { HOST.claimBusy = false; }
+}
+function claimToast(S, c, out) {
+  const who = G.pname(S, G.tokenOwner(S, c.token));
+  if (out.status === 'rejected') return `✋ ${who}'s ${c.kind === 'bang' ? 'bang' : 'call-out'} didn't count: ${out.result.reason}`;
+  if (c.kind === 'bang') return `💥 ${who} banged ${out.result.target}!`;
+  return out.result.correct ? `🗣 ${who} caught ${out.result.accused}!` : `🗣 ${who} called out ${out.result.accused} and missed.`;
+}
+function pendingHTML() {
+  const S = HOST.S;
+  if (!HOST.pending.length) return '';
+  return `<section class="panel claims"><h2>📱 Bangs to approve</h2>${HOST.pending.map((c) => {
+    const i = G.tokenOwner(S, c.token), chk = G.checkClaim(S, i, c.kind, c.payload);
+    return `<div class="claim"><div><b>${esc(G.pname(S, i))}</b> says they got <b>${esc(G.pname(S, c.payload?.target))}</b>
+      ${chk.ok ? '' : `<div class="small bad">${esc(chk.reason)}</div>`}</div>
+      <button class="btn sm ghost" data-action="claim-no" data-id="${c.id}">✕</button><button class="btn sm primary" data-action="claim-yes" data-id="${c.id}">✓</button></div>`;
+  }).join('')}</section>`;
 }
 
 function commit({ soon = false, rerender = true } = {}) {
@@ -423,16 +553,18 @@ async function push() {
   if (!HOST.ready || !HOST.code) return;
   if (HOST.pushing) { HOST.again = true; return; }
   HOST.pushing = true; HOST.sync = 'saving'; paintSync();
-  const S = HOST.S, rev = HOST.rev;
+  const S = HOST.S, rev = HOST.rev, resolved = HOST.resolved.slice();
   try {
-    const v = await api.save(HOST.code, HOST.version, G.publicView(S), S, G.cardViews(S));
+    const v = await api.save(HOST.code, HOST.version, G.publicView(S), S, G.cardViews(S), resolved);
     HOST.version = v;
+    const done = new Set(resolved.map((r) => r.id));
+    HOST.resolved = HOST.resolved.filter((r) => !done.has(r.id));
     HOST.dirty = HOST.rev !== rev;
     HOST.sync = 'live'; saveLocal();
   } catch (e) {
     if (e.message === 'STALE') {
       toast('The game changed on another device. Loaded the latest.', true);
-      HOST.dirty = false; HOST.pushing = false; HOST.again = false; await hostLoad(); return;
+      HOST.dirty = false; HOST.pushing = false; HOST.again = false; HOST.resolved = []; await hostLoad(); processClaims(); return;
     }
     HOST.sync = 'offline'; scheduleRetry();
   } finally { HOST.pushing = false; }
@@ -556,9 +688,13 @@ function hostBoardHTML() {
       <div class="btnrow"><button class="btn" data-action="open-callout">🗣 Call-out</button><button class="btn ghost" data-action="undo" ${lastUndo ? '' : 'disabled'}>↶ Undo</button></div>
     </div>`}
     ${over && lastUndo ? `<div class="btnrow" style="margin-bottom:14px"><button class="btn ghost sm" data-action="undo">↶ Undo last (${esc(lastUndo.label)})</button></div>` : ''}
+    ${pendingHTML()}
     ${statsHTML(S)}
     <section class="panel"><h2>Awards</h2>${awardsHTML(S, sc)}</section>
-    <section class="panel"><h2>Scoreboard</h2>${scoreboardHTML(S, sc)}</section>`;
+    <section class="panel"><h2>Scoreboard</h2>${scoreboardHTML(S, sc)}</section>
+    ${over ? '' : `<section class="panel"><h2>Player reports</h2>
+      <label class="switch"><input type="checkbox" data-field="approve" ${S.settings.approve ? 'checked' : ''}><span>Approve each bang before it counts</span></label>
+      <p class="small muted">Players report bangs and call-outs from their own cards. Off: bangs count straight away, and you can Undo. On: they wait here for your ✓. Call-outs are always checked automatically.</p></section>`}`;
 }
 function moreHTML() {
   return `<section class="panel"><h2>Screens</h2>
@@ -648,6 +784,28 @@ const actions = {
   pubtab(a) { location.hash = a.dataset.tab === 'rules' ? '#rules' : ''; },
   cardtab(a) { UI.cardTab = a.dataset.tab; render(); $('#app').scrollTo?.(0, 0); if (UI.cardTab === 'board') loadBoard(); },
   dismiss() { CARD.notice = null; render(); },
+  'card-bang'() { if (!CARD.view || !bangTarget(CARD.view)) return; CARD.modal = { type: 'bang' }; renderCardModal(); },
+  'card-bang-send'() { const t = bangTarget(CARD.view); if (t) sendClaim('bang', { target: t.idx }); },
+  'card-callout'() { CARD.modal = { type: 'callout', step: 1 }; renderCardModal(); },
+  'card-co-pick'(a) { CARD.modal.accused = +a.dataset.i; CARD.modal.step = 2; renderCardModal(); },
+  'card-co-back'() { CARD.modal.step = 1; renderCardModal(); },
+  'card-co-send'() {
+    const g = $('#co-guess').value.trim(); if (!g) return toast('Type the word you think they want.');
+    sendClaim('callout', { accused: CARD.modal.accused, guess: g });
+  },
+  'card-close'() { CARD.modal = null; renderCardModal(); render(); },
+  'claim-yes'(a) {
+    const c = HOST.pending.find((x) => x.id === +a.dataset.id); if (!c) return;
+    const out = G.applyClaim(HOST.S, c);
+    HOST.pending = HOST.pending.filter((x) => x !== c); HOST.resolved.push({ id: c.id, ...out });
+    commit(); toast(claimToast(HOST.S, c, out), out.status === 'rejected');
+  },
+  'claim-no'(a) {
+    const c = HOST.pending.find((x) => x.id === +a.dataset.id); if (!c) return;
+    const out = G.keepClaim(HOST.S, c.id, { status: 'rejected', result: { reason: 'The host turned it down.' } });
+    HOST.pending = HOST.pending.filter((x) => x !== c); HOST.resolved.push({ id: c.id, ...out });
+    commit();
+  },
   login() { const c = $('#hostcode').value.trim(); if (c) hostLogin(c); },
   logout() { if (!confirm('Log out of host on this device?')) return; HOST.code = null; HOST.ready = false; localStorage.removeItem(CODE_KEY); location.hash = ''; },
   'add-player'() { HOST.S.players.push(G.blankPlayer()); commit({ soon: true }); const ins = document.querySelectorAll('[data-field=name]'); ins[ins.length - 1]?.focus(); },
@@ -753,7 +911,8 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target, i = +el.dataset.i;
-  if (el.dataset.field === 'minor') { HOST.S.players[i].minor = el.checked; commit({ soon: true, rerender: false }); }
+  if (el.dataset.field === 'approve') { HOST.S.settings.approve = el.checked; commit(); processClaims(); }
+  else if (el.dataset.field === 'minor') { HOST.S.players[i].minor = el.checked; commit({ soon: true, rerender: false }); }
   else if (el.dataset.field === 'level') { HOST.S.players[i].level = el.value; commit({ soon: true, rerender: false }); }
   else if (el.dataset.change === 'import-file' && el.files[0]) { el.files[0].text().then(restoreFrom); el.value = ''; }
 });
@@ -766,15 +925,17 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && el.id === 'guess') { e.preventDefault(); actions['co-check'](); }
   if (e.key === 'Enter' && el.id === 'hostcode') { e.preventDefault(); actions.login(); }
+  if (e.key === 'Enter' && el.id === 'co-guess') { e.preventDefault(); actions['card-co-send'](); }
   if (e.key === 'Escape' && UI.modal) closeModal();
+  if (e.key === 'Escape' && CARD.modal) actions['card-close']();
 });
 window.addEventListener('beforeunload', (e) => { if (route().mode === 'host' && HOST.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 async function onRoute() {
   const r = route();
-  UI.modal = null; renderModal();
+  UI.modal = null; CARD.modal = null; renderModal();
   if (r.mode === 'card') {
-    if (CARD.token !== r.token) { CARD.token = r.token; CARD.view = undefined; CARD.notice = null; UI.cardTab = 'card'; }
+    if (CARD.token !== r.token) { CARD.token = r.token; CARD.view = undefined; CARD.notice = null; CARD.claims = []; UI.cardTab = 'card'; }
     render(); loadCard(); loadBoard();
   } else if (r.mode === 'host') {
     render();

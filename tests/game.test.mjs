@@ -150,3 +150,40 @@ test('undo history is capped', () => {
   for (let k = 0; k < 30; k++) G.recordCallout(S, t, 0, 'nope');
   assert.ok(S.undo.length <= G.UNDO_MAX);
 });
+
+test('self-serve bang: hunter or helper can claim, stale target is rejected, replay never double-applies', () => {
+  const S = playing();
+  const t = S.hunts[0].target;
+  const c1 = { id: 1, token: S.tokens[0], kind: 'bang', payload: { target: t } };
+  assert.equal(G.applyClaim(S, c1).status, 'applied');
+  assert.equal(S.log.at(-1).self, true);
+  assert.equal(G.applyClaim(S, c1).status, 'applied');          // replay: same outcome
+  assert.equal(S.log.filter((e) => e.type === 'bang').length, 1); // ...applied once
+  // 0 is now a helper on t's team; claiming t again is stale
+  const stale = G.applyClaim(S, { id: 2, token: S.tokens[0], kind: 'bang', payload: { target: t } });
+  assert.equal(stale.status, 'rejected');
+  // the helper lands the team's word
+  const tt = S.hunts[t].target;
+  assert.equal(G.applyClaim(S, { id: 3, token: S.tokens[0], kind: 'bang', payload: { target: tt } }).status, 'applied');
+  assert.equal(G.scores(S).count[0], 2);
+});
+
+test('self-serve call-out: right guess burns, wrong costs one, checks apply', () => {
+  const S = playing();
+  const h = 0, t = S.hunts[0].target, w = G.curWord(S, h).w;
+  const ok = G.applyClaim(S, { id: 1, token: S.tokens[t], kind: 'callout', payload: { accused: h, guess: w } });
+  assert.deepEqual([ok.status, ok.result.correct, ok.result.word], ['applied', true, w]);
+  assert.equal(S.hunts[h].wordIdx, 1);
+  const miss = G.applyClaim(S, { id: 2, token: S.tokens[t], kind: 'callout', payload: { accused: h, guess: 'nope' } });
+  assert.deepEqual([miss.result.correct, miss.result.left], [false, 2]);
+  const self = G.applyClaim(S, { id: 3, token: S.tokens[t], kind: 'callout', payload: { accused: t, guess: 'x' } });
+  assert.equal(self.status, 'rejected');
+  const bogus = G.applyClaim(S, { id: 4, token: 'not-a-token', kind: 'bang', payload: { target: 1 } });
+  assert.equal(bogus.status, 'rejected');
+});
+
+test('claims are rejected outside play', () => {
+  const S = dealt();
+  const r = G.applyClaim(S, { id: 1, token: S.tokens[0], kind: 'bang', payload: { target: S.hunts[0].target } });
+  assert.equal(r.status, 'rejected');
+});
