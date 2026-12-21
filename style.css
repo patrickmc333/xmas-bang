@@ -154,9 +154,6 @@ textarea { min-height: 80px; resize: vertical; font-family: ui-monospace, monosp
 .team { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 0 0 8px; background: var(--bg2); }
 .team .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .team .size { font-weight: 700; font-size: .85rem; color: var(--muted); }
-.pips { display: inline-flex; gap: 4px; }
-.pips i { width: 10px; height: 10px; border-radius: 50%; background: var(--gold); }
-.pips i.burnt { background: transparent; border: 1px solid var(--faint); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { background: var(--card2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 11px; font-size: .88rem; font-weight: 600; }
 .chip.lead { background: var(--red); border-color: var(--red2); color: #fff; }
@@ -243,11 +240,6 @@ table.score tr.lead td b { color: var(--gold); }
 .face.front .faint { color: #7d8a80; }
 .face.front .tag { display: inline-block; font-size: .72rem; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: #1f2a2214; margin: 0 4px 4px 0; }
 .face.front .hr { height: 1px; background: #1f2a2222; margin: 14px 0 4px; }
-.envs { display: flex; gap: 8px; margin: 12px 0 4px; }
-.env { width: 40px; height: 30px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 1rem; font-weight: 700; }
-.env.live { background: var(--red); color: #fff; }
-.env.sealed { background: #e3d2ab; color: #8a6d2b; border: 1px solid #c8b17f; }
-.env.burnt { background: transparent; border: 1px dashed #9aa59c; color: #9aa59c; }
 .burned { margin-top: 6px; color: #7d8a80; font-size: .9rem; }
 .burned s { margin-right: 8px; }
 .cardmeta { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 14px; }

@@ -1,7 +1,7 @@
 // Pure game logic. Every function takes the game state as its first argument,
 // so the same code runs on the host's full state, on the public view the board
 // reads, and in the Node tests.
-import { WORDS, LEVELS, MAX_CALLOUTS } from './words.js';
+import { WORDS, LEVELS, MAX_CALLOUTS, WORDS_PER_CARD } from './words.js';
 
 export const STATE_V = 2;
 export const UNDO_MAX = 15;
@@ -39,8 +39,8 @@ export const openHunts = (S) => huntIds(S).filter((h) => S.hunts[h].status === '
 export const hunterOf = (S, t) => huntIds(S).find((h) => S.hunts[h].target === t && S.hunts[h].status === 'open');
 export const curWord = (S, h) => { const H = S.hunts[h]; return H.words[Math.min(H.wordIdx, H.words.length - 1)]; };
 
-// A closed hunt means its hunter joined their target's team. Follow the chain
-// forward to the one member whose hunt is still open: the team's lead.
+// A closed hunt means its hunter is now helping the person they banged. Follow the
+// chain forward to the one member whose hunt is still open: the team's lead.
 // Only closed hunts' targets are followed, so this works on the public view too.
 export function frontOf(S, p) {
   let steps = 0;
@@ -88,13 +88,21 @@ function pickOne(groups, level, used) {
     if (!used.has(w)) { used.add(w); return { w, g, l: L }; }
   throw new Error('Word bank exhausted');
 }
-function pickWords(S, h, t, used) {
-  const bi = LEVELS.indexOf(levelFor(S, h));
-  const lv = [LEVELS[bi], LEVELS[Math.min(bi + 1, 2)], 'hard'];
+function groupsFor(S, h, t) {
   const adultOK = !S.players[h].minor && !S.players[t].minor; // the hunter steers to it, the target says it
-  let groups = S.settings.groups.filter((g) => adultOK || !WORDS[g].adult);
-  if (!groups.length) groups = ['classics'];
-  return lv.map((l) => pickOne(groups, l, used));
+  const groups = S.settings.groups.filter((g) => adultOK || !WORDS[g].adult);
+  return groups.length ? groups : ['classics'];
+}
+function pickWords(S, h, t, used) {
+  const L = levelFor(S, h), groups = groupsFor(S, h, t);
+  return Array.from({ length: WORDS_PER_CARD }, () => pickOne(groups, L, used));
+}
+// After a correct call-out: one new word at the caught word's level, never one
+// already dealt in this game.
+function freshWord(S, h) {
+  const H = S.hunts[h];
+  const used = new Set(huntIds(S).flatMap((x) => S.hunts[x].words.map((w) => w.w)));
+  return pickOne(groupsFor(S, h, H.target), curWord(S, h).l, used);
 }
 
 // Returns an error message, or null after dealing into S.
@@ -162,14 +170,12 @@ export function recordCallout(S, caller, accused, guess, self = false) {
   pushUndo(S, `Call-out by ${pname(S, caller)}`);
   let res;
   if (correct) {
+    // The hunt goes on with a fresh word. (A game dealt before 1-word cards still
+    // holds unused backups: use those first.)
+    if (H.wordIdx + 1 >= H.words.length) H.words.push(freshWord(S, h));
     H.wordIdx++;
     S.log.push({ type: 'callout', t: now(), caller, accused, hunter: h, correct: true, word, n: H.wordIdx, ...(self ? { self: true } : {}) });
-    res = { correct: true, word, hunter: h, caller, backup: H.wordIdx, blown: false };
-    if (H.wordIdx >= H.words.length) {
-      H.status = 'blown'; H.closedAt = now();
-      S.log.push({ type: 'blown', t: now(), hunter: h, target: caller });
-      res.blown = true;
-    }
+    res = { correct: true, word, hunter: h, caller };
   } else {
     S.callouts[caller] = Math.max(0, (S.callouts[caller] ?? MAX_CALLOUTS) - 1);
     S.log.push({ type: 'callout', t: now(), caller, accused, correct: false, left: S.callouts[caller], ...(self ? { self: true } : {}) });
@@ -186,14 +192,14 @@ export function publicView(S) {
   const hunts = {};
   for (const h of huntIds(S)) {
     const H = S.hunts[h];
-    hunts[h] = { status: H.status, wordIdx: H.wordIdx, total: H.words.length, ...(H.status !== 'open' ? { target: H.target } : {}) };
+    hunts[h] = { status: H.status, wordIdx: H.wordIdx, ...(H.status !== 'open' ? { target: H.target } : {}) };
   }
   return { v: STATE_V, id: S.id, phase: S.phase, players: S.players.map((p) => ({ name: p.name })),
     hunts, log: S.log, callouts: S.callouts };
 }
 
-// One card per player, read through its secret link. Sealed backup words are
-// never sent: the card only ever holds the live word and the burned ones.
+// One card per player, read through its secret link. It holds the live word and
+// the words already caught, never a word it hasn't reached.
 export function cardView(S, i) {
   const H = S.hunts[i];
   const word = H.status === 'open' ? curWord(S, i) : null;
@@ -202,15 +208,15 @@ export function cardView(S, i) {
   const lead = frontOf(S, i);
   const L = S.hunts[lead];
   const helping = H.status !== 'open' && lead !== i && L && L.status === 'open'
-    ? { lead: pname(S, lead), target: pname(S, L.target), targetIdx: L.target, word: curWord(S, lead), wordNo: L.wordIdx + 1, total: L.words.length }
+    ? { lead: pname(S, lead), target: pname(S, L.target), targetIdx: L.target, word: curWord(S, lead) }
     : null;
   return {
     v: STATE_V, game: S.id, phase: S.phase, name: pname(S, i), me: i,
     players: S.players.map((p) => p.name),
     hunted: hunterOf(S, i) !== undefined,
     status: H.status, target: pname(S, H.target), targetIdx: H.target, word,
-    wordNo: Math.min(H.wordIdx, H.words.length - 1) + 1, total: H.words.length,
     burned: H.words.slice(0, H.wordIdx).map((x) => x.w),
+    bangs: S.log.filter((e) => e.type === 'bang' && e.by === i).length,
     bangedBy: bangedBy ? pname(S, bangedBy.by) : null,
     myBang: mine ? { by: pname(S, mine.by), word: mine.word } : null,
     callouts: S.callouts[i] ?? MAX_CALLOUTS,
@@ -230,8 +236,8 @@ export function checkClaim(S, i, kind, payload) {
   if (i < 0 || !S.hunts[i]) return { ok: false, reason: 'That card is from an old deal.' };
   if (kind === 'bang') {
     const lead = frontOf(S, i), L = S.hunts[lead];
-    const who = lead === i ? "You're" : "Your team is";
-    if (!L || L.status !== 'open') return { ok: false, reason: `${who} not hunting anyone any more.` };
+    const who = lead === i ? "You're" : `${pname(S, lead)} is`;
+    if (!L || L.status !== 'open') return { ok: false, reason: lead === i ? "You're not hunting anyone any more." : 'Nobody is left to hunt.' };
     // The card sends the target it showed, so a bang can't land on a target that changed in
     // the meantime. A card from before that existed sends none: use the current target.
     const t = payload?.target;
@@ -266,7 +272,7 @@ export function applyClaim(S, claim) {
   } else {
     const r = recordCallout(S, i, c.accused, c.guess, true);
     out = { status: 'applied', result: r.correct
-      ? { correct: true, accused: pname(S, c.accused), word: r.word, blown: r.blown }
+      ? { correct: true, accused: pname(S, c.accused), word: r.word }
       : { correct: false, accused: pname(S, c.accused), left: r.left } };
   }
   return keepClaim(S, claim.id, out);

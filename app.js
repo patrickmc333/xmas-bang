@@ -1,4 +1,4 @@
-import { WORDS, LEVEL_LABEL, MAX_CALLOUTS, WORDS_PER_CARD } from './words.js';
+import { WORDS, LEVEL_LABEL, MAX_CALLOUTS } from './words.js';
 import * as G from './game.js';
 import { makeApi, isMock } from './api.js';
 
@@ -63,9 +63,8 @@ function logLine(P, e, plain = false) {
     case 'start': return '🎄 Game on. Cards are live.';
     case 'bang': return `💥 ${N(e.by)} banged ${N(e.target)} with “${esc(e.word)}”${e.by !== e.hunter ? ` <span class="faint">(helping ${esc(G.pname(P, e.hunter))})</span>` : ''}${e.self && !plain ? ' <span class="faint" title="Reported from their card">📱</span>' : ''}`;
     case 'callout': return e.correct
-      ? `🗣 ${N(e.caller)} caught ${N(e.accused)}: “${esc(e.word)}” burned`
+      ? `🗣 ${N(e.caller)} caught ${N(e.accused)}: “${esc(e.word)}” burned, fresh word dealt`
       : `🗣 ${N(e.caller)} called out ${N(e.accused)} and missed <span class="faint">(${e.left} left)</span>`;
-    case 'blown': return `🧯 ${N(e.hunter)}'s hunt on ${N(e.target)} is blown. Their team joins ${esc(G.pname(P, e.target))}'s.`;
     case 'over': return '🎉 Game over. Hand out the awards!';
     default: return '';
   }
@@ -77,12 +76,11 @@ function rulesHTML(forHost = false) {
   <div class="step"><span class="n">1</span><div><b>Everyone has a secret target and a secret word.</b> Get your target to say your word, naturally, in conversation. When they do, shout <b>“Bang!”</b></div></div>
   <div class="step"><span class="n">2</span><div><b>The hunt.</b> You can't say the word yourself in that conversation, ask them to say it, spell it, or play “what rhymes with…”. Plurals count (<i>penguins</i> = <i>penguin</i>); other words don't (<i>pen</i> ≠ <i>penguin</i>).</div></div>
   <div class="step"><span class="n">3</span><div><b>Bang on the spot.</b> Call it before the conversation moves on, then tap <b>💥 I got them</b> on your card. Missed it? It doesn't count.</div></div>
-  <div class="step"><span class="n">4</span><div><b>Teaming up.</b> Getting banged doesn't knock you out: you keep hunting. Once you bang your target, your own hunt is over and you join their team. Your card shows your team's new target and word. <b>Whoever gets the word out gets the bang</b>, even a helper.</div></div>
+  <div class="step"><span class="n">4</span><div><b>Helping.</b> Everyone starts on their own. Once you bang your target, your own hunt is over and you help the person you just banged land <i>their</i> word: your card shows who they're hunting and the word. Getting banged doesn't knock you out: you keep hunting, with help. <b>Whoever gets the word out gets the bang</b>, even a helper.</div></div>
   <div class="step"><span class="n">5</span><div><b>Call-outs (3 each).</b> Think someone's hunting you? Say to them: <b>“You're trying to make me say ___.”</b> Then tap <b>🗣 Call-out</b> on your card, pick them and type the word. One guess: the page checks it.
-    <ul><li><b>Right person and right word:</b> that word is burned and the hunter's card opens a harder sealed backup by itself. Right guesses are free.</li>
-    <li><b>Wrong:</b> you lose a call-out, and they know you're onto them.</li>
-    <li>Burn all ${WORDS_PER_CARD} of a hunter's words and the hunt is <b>blown</b>: no points, you're safe, and their team joins yours.</li></ul></div></div>
-  <div class="step"><span class="n">6</span><div><b>The end.</b> The game ends when only one hunt is left, because everyone's on one team by then.</div></div>
+    <ul><li><b>Right person and right word:</b> that word is burned, and whoever's hunting you is dealt a fresh word of the same level and keeps going. Right guesses are free.</li>
+    <li><b>Wrong:</b> you lose a call-out, and they know you're onto them.</li></ul></div></div>
+  <div class="step"><span class="n">6</span><div><b>The end.</b> The game ends when only one hunt is left: by then everyone's helping one person.</div></div>
   <h3>Awards</h3>
   <div class="awards mini">
     <div class="award"><div class="t">Most Bangs</div><div class="d">The overall winner. Ties go to whoever got there first.</div></div>
@@ -98,7 +96,7 @@ function rulesHTML(forHost = false) {
       <dt>The hunter said the word first</dt><dd>Doesn't count, even if the target repeats it.</dd>
       <dt>A two-word word (<i>belly button</i>)</dt><dd>Both words, together.</dd>
       <dt>Different form (<i>bamboozled</i>)</dt><dd>Plurals count. Anything else is the host's call.</dd>
-      <dt>Accusing a helper, not the hunter</dt><dd>Counts, as long as they're on the team hunting you.</dd>
+      <dt>Accusing a helper, not the hunter</dt><dd>Counts, as long as they're helping whoever's hunting you.</dd>
       <dt>Someone remembers to shout Bang later</dt><dd>Doesn't count. Bangs are called on the spot.</dd>
     </dl>
   </section>
@@ -122,7 +120,7 @@ function statsHTML(P) {
   const open = G.openHunts(P).length;
   return `<div class="stats">
     <div class="stat"><div class="v">${bangN}</div><div class="l">Bangs</div></div>
-    <div class="stat"><div class="v">${open}</div><div class="l">Teams left</div></div>
+    <div class="stat"><div class="v">${open}</div><div class="l">Hunts left</div></div>
     <div class="stat"><div class="v">${closed}/${Math.max(0, n - 1)}</div><div class="l">To finish</div></div>
   </div>`;
 }
@@ -132,9 +130,9 @@ function teamsHTML(P, host, compact = false) {
   let list = open.map((h) => ({ h, team: G.teamOf(P, h) })).sort((a, b) => b.team.length - a.team.length);
   const solos = list.filter((x) => x.team.length === 1);
   if (compact) list = list.filter((x) => x.team.length > 1);
-  const soloLine = compact && solos.length ? `<div class="team solo-sum"><div class="top"><span class="size">${plural(solos.length, 'solo hunter')}</span></div><div class="chips">${solos.map(({ h }) => `<span class="chip">${esc(G.pname(P, h))}</span>`).join('')}</div></div>` : '';
+  const soloLine = compact && solos.length ? `<div class="team solo-sum"><div class="top"><span class="size">${plural(solos.length, 'hunter')} on their own</span></div><div class="chips">${solos.map(({ h }) => `<span class="chip">${esc(G.pname(P, h))}</span>`).join('')}</div></div>` : '';
   return list.map(({ h, team }) => {
-    const H = P.hunts[h], total = H.total ?? H.words.length;
+    const H = P.hunts[h];
     let hunting = '';
     if (host) {
       const peek = UI.peek === h, w = G.curWord(P, h);
@@ -142,7 +140,7 @@ function teamsHTML(P, host, compact = false) {
         ${P.phase === 'over' ? '' : `<button class="btn sm ghost" data-action="peek" data-h="${h}">${peek ? 'Hide' : 'Peek'}</button>`}</div>`;
     }
     return `<div class="team">
-      <div class="top"><span class="size">${team.length === 1 ? 'Solo' : `Team of ${team.length}`}</span><span class="pips">${Array.from({ length: total }, (_, i) => `<i class="${i < H.wordIdx ? 'burnt' : ''}"></i>`).join('')}</span></div>
+      <div class="top"><span class="size">${team.length === 1 ? 'On their own' : `${esc(G.pname(P, h))} + ${plural(team.length - 1, 'helper')}`}</span>${H.wordIdx ? `<span class="small faint">${plural(H.wordIdx, 'word')} caught</span>` : ''}</div>
       <div class="chips">${team.map((m, i) => `<span class="chip ${i === 0 ? 'lead' : ''}">${esc(G.pname(P, m))}</span>`).join('')}</div>
       ${hunting}</div>`;
   }).join('') + soloLine;
@@ -151,7 +149,6 @@ function scoreboardHTML(P, sc) {
   const rows = P.players.map((_, i) => i).sort((a, b) => (sc.count[b] || 0) - (sc.count[a] || 0) || G.pname(P, a).localeCompare(G.pname(P, b))).map((i, rank) => {
     const H = P.hunts[i];
     let status = H.status === 'open' ? 'Hunting' : `Helping ${esc(G.pname(P, G.frontOf(P, i)))}`;
-    if (H.status === 'blown') status += ' <span class="faint">(blown)</span>';
     if (sc.banged.has(i)) status += ' · <span class="faint">banged</span>';
     const c = sc.count[i] || 0;
     return `<tr class="${c && c === sc.max ? 'lead' : ''}"><td class="rk">${c ? rank + 1 : ''}</td><td><b>${esc(G.pname(P, i))}</b><div class="small muted">${status}</div></td><td class="n big">${c}</td><td class="n">${P.callouts?.[i] ?? MAX_CALLOUTS}</td></tr>`;
@@ -168,13 +165,13 @@ function overHTML(P) {
   return P.phase === 'over' ? `<section class="panel over"><div class="confetti" aria-hidden="true">${'<i></i>'.repeat(18)}</div><h2>🎉 Game over</h2><p>Every hunt is closed. Hand out the awards!</p></section>` : '';
 }
 function showdownHTML(P) {
-  return P.phase === 'play' && G.openHunts(P).length === 2 ? '<div class="banner gold"><b>Final showdown:</b> two teams left, hunting each other.</div>' : '';
+  return P.phase === 'play' && G.openHunts(P).length === 2 ? '<div class="banner gold"><b>Final showdown:</b> two hunts left, hunting each other.</div>' : '';
 }
 function publicBoardHTML(P) {
   const sc = G.scores(P);
   return `${overHTML(P)}${showdownHTML(P)}${statsHTML(P)}
     <section class="panel"><h2>Awards</h2>${awardsHTML(P, sc)}</section>
-    ${P.phase === 'over' ? '' : `<section class="panel"><h2>Teams</h2><p class="small muted">The first name is the hunter; the rest are helping. Targets and words stay secret.</p>${teamsHTML(P, false, true)}</section>`}
+    ${P.phase === 'over' ? '' : `<section class="panel"><h2>Hunts</h2><p class="small muted">Who's helping whom. Targets and words stay secret.</p>${teamsHTML(P, false, true)}</section>`}
     <section class="panel"><h2>Scoreboard</h2>${scoreboardHTML(P, sc)}</section>
     <section class="panel"><h2>Live feed</h2>${logHTML(P)}</section>`;
 }
@@ -239,7 +236,7 @@ function renderTV() {
   else {
     const sc = G.scores(P);
     body = `<div class="tv-grid">
-      <div class="tv-col">${statsHTML(P)}${awardsHTML(P, sc)}${P.phase === 'over' ? overHTML(P) : `<h2>Teams</h2><div class="tv-teams">${teamsHTML(P, false, true)}</div>`}</div>
+      <div class="tv-col">${statsHTML(P)}${awardsHTML(P, sc)}${P.phase === 'over' ? overHTML(P) : `<h2>Hunts</h2><div class="tv-teams">${teamsHTML(P, false, true)}</div>`}</div>
       <div class="tv-col"><h2>Scoreboard</h2>${scoreboardHTML(P, sc)}</div>
       <div class="tv-col"><h2>Live feed</h2>${logHTML(P, 14)}</div>
     </div>`;
@@ -286,41 +283,30 @@ function cardNotice(a, b) {
   if (!a || !b || a.game !== b.game) return null;
   if (a.phase === 'dealt' && b.phase === 'play') return { cls: 'gold', html: '🎄 <b>Game on!</b> Start hunting.' };
   if (a.status === 'open' && b.status === 'banged') return { cls: 'red', html: `💥 <b>Bang!</b> ${esc(b.myBang?.by === b.name ? 'You' : b.myBang?.by)} got ${esc(b.target)} with “${esc(b.myBang?.word)}”. Your hunt's done: you're helping now.` };
-  if (a.status === 'open' && b.status === 'blown') return { cls: 'red', html: `🧯 <b>Your hunt is blown.</b> All your words got called out. You're on ${esc(b.target)}'s team now.` };
-  if (b.status === 'open' && b.wordNo > a.wordNo) return { cls: 'gold', html: `🗣 <b>You got called out.</b> “${esc(a.word?.w)}” is burned. Here's your next word.` };
-  if (!a.bangedBy && b.bangedBy) return { cls: 'gold', html: `😱 <b>${esc(b.bangedBy)} got you.</b> You're still in: they're on your team now.` };
-  if (a.helping && b.helping && (a.helping.word?.w !== b.helping.word?.w || a.helping.target !== b.helping.target)) return { cls: 'gold', html: '🔄 <b>Your team has a new target or word.</b> Check below.' };
-  if (!a.helping && b.helping) return { cls: 'gold', html: `🤝 <b>You're on ${esc(b.helping.lead)}'s team.</b> Here's who you're all hunting.` };
+  if (b.status === 'open' && (b.burned?.length || 0) > (a.burned?.length || 0)) return { cls: 'gold', html: `🗣 <b>You got called out.</b> “${esc(a.word?.w)}” is burned. Here's a fresh word.` };
+  if (!a.bangedBy && b.bangedBy) return { cls: 'gold', html: `😱 <b>${esc(b.bangedBy)} got you.</b> You're still in: they're helping you now.` };
+  if (a.helping && b.helping && (a.helping.word?.w !== b.helping.word?.w || a.helping.target !== b.helping.target)) return { cls: 'gold', html: `🔄 <b>${esc(b.helping.lead)} has a new target or word.</b> Check below.` };
+  if (!a.helping && b.helping) return { cls: 'gold', html: `🤝 <b>You're helping ${esc(b.helping.lead)}.</b> Here's who they're hunting.` };
   if (a.phase !== 'over' && b.phase === 'over') return { cls: 'gold', html: '🎉 <b>Game over!</b> Check the board for the awards.' };
   return null;
 }
 
 function cardFaceHTML(v) {
   if (v.status !== 'open') {
-    const head = v.status === 'banged'
-      ? `<div class="lbl">Hunt complete</div><div class="target">💥 Banged</div><p class="muted">${esc(v.target)} said “${esc(v.myBang?.word)}”.</p>`
-      : `<div class="lbl">Hunt blown</div><div class="target">🧯 Out of words</div><p class="muted">All ${v.total} words got called out.</p>`;
+    const head = `<div class="lbl">Hunt complete</div><div class="target">💥 Banged</div>${v.myBang ? `<p class="muted">${esc(v.target)} said “${esc(v.myBang.word)}”.</p>` : ''}`;
     const help = v.helping
       ? `<div class="hr"></div><div class="lbl">Now helping ${esc(v.helping.lead)}</div>
-         <div class="lbl">Team target</div><div class="target">${esc(v.helping.target)}</div>
+         <div class="lbl">Their target</div><div class="target">${esc(v.helping.target)}</div>
          <div class="lbl">Make them say</div><div class="word">${esc(v.helping.word.w)}</div>
          <span class="tag">${esc(groupLabel(v.helping.word.g))}</span><span class="tag">${LEVEL_LABEL[v.helping.word.l] || ''}</span>
          <p class="small faint">If you get it out of them, the bang is yours.</p>`
-      : `<p class="muted">${v.phase === 'over' ? 'The game is over.' : 'Your team has no hunt left.'}</p>`;
+      : `<p class="muted">${v.phase === 'over' ? 'The game is over.' : 'Nobody is left to hunt.'}</p>`;
     return head + help;
   }
-  const env = Array.from({ length: v.total }, (_, i) => {
-    const k = i + 1;
-    if (k < v.wordNo) return `<span class="env burnt" title="Burned">✕</span>`;
-    if (k === v.wordNo) return `<span class="env live" title="Live word">★</span>`;
-    return `<span class="env sealed" title="Sealed backup">✉</span>`;
-  }).join('');
   return `<div class="lbl">Your target</div><div class="target">${esc(v.target)}</div>
     <div class="lbl">Make them say</div><div class="word">${esc(v.word.w)}</div>
     <span class="tag">${esc(groupLabel(v.word.g))}</span><span class="tag">${LEVEL_LABEL[v.word.l] || ''}</span>
-    <div class="envs">${env}</div>
-    <div class="small faint">${v.wordNo === 1 ? `Word 1 of ${v.total} · ${v.total - 1} sealed backups` : `Backup ${v.wordNo - 1} of ${v.total - 1}`}</div>
-    ${v.burned.length ? `<div class="burned">${v.burned.map((w) => `<s>${esc(w)}</s>`).join(' ')}</div>` : ''}`;
+    ${v.burned.length ? `<div class="burned"><span class="small">Caught:</span> ${v.burned.map((w) => `<s>${esc(w)}</s>`).join(' ')}</div>` : ''}`;
 }
 
 // ---------- card claims ----------
@@ -347,7 +333,7 @@ function claimNotice(c) {
   const r = c.result || {};
   if (c.status === 'rejected') return { cls: 'red', html: `✋ <b>${c.kind === 'bang' ? "Your bang didn't count." : "Your call-out didn't go through."}</b> ${esc(r.reason === 'old card' ? 'That card is from an old deal.' : r.reason || '')}` };
   if (c.kind === 'callout') {
-    if (r.correct) return { cls: 'gold', html: `✅ <b>Caught!</b> “${esc(r.word)}” is burned. ${r.blown ? 'That was their last word: the hunt on you is blown and their team joins yours.' : `${esc(r.accused)}'s team has to start on a harder word.`}` };
+    if (r.correct) return { cls: 'gold', html: `✅ <b>Caught!</b> “${esc(r.word)}” is burned. Whoever's hunting you has to start again on a fresh word.` };
     return { cls: 'red', html: `❌ <b>Nope.</b> Wrong person or wrong word, and the page won't say which. You have ${plural(r.left ?? 0, 'call-out')} left.` };
   }
   return null; // an applied bang shows through the card itself changing
@@ -387,7 +373,7 @@ function renderCardModal() {
     head = '🗣 Call-out';
     body = `<p class="muted">Say to <b>${esc(v.players[m.accused])}</b>: “You're trying to make me say…”</p>
       <input type="text" id="co-guess" placeholder="The word" autocomplete="off" autocapitalize="off" maxlength="40">
-      <p class="small faint">One guess. Right: their word is burned, and it doesn't cost you. Wrong: you lose a call-out (${plural(v.callouts, 'left')}).</p>
+      <p class="small faint">One guess. Right: their word is burned and they get a fresh one, and it doesn't cost you. Wrong: you lose a call-out (${plural(v.callouts, 'left')}).</p>
       <div class="btnrow"><button class="btn ghost" data-action="card-co-back">← Back</button><button class="btn primary" data-action="card-co-send" ${CARD.sending ? 'disabled' : ''}>Call it</button></div>`;
   }
   root.innerHTML = `<div class="backdrop" data-action="card-close"><div class="sheet" data-action="noop" role="dialog" aria-modal="true">
@@ -430,10 +416,10 @@ function renderCard() {
       ${cardActionsHTML(v)}
       <div class="cardmeta">
         <div><span class="v">${v.callouts}</span><span class="l">call-outs left</span></div>
-        <div><span class="v">${v.team.length}</span><span class="l">${v.team.length === 1 ? 'solo' : 'on your team'}</span></div>
+        <div><span class="v">${v.bangs ?? 0}</span><span class="l">${(v.bangs ?? 0) === 1 ? 'bang' : 'bangs'}</span></div>
       </div>
-      ${v.team.length > 1 ? `<section class="panel"><h2>Your team</h2><div class="chips">${v.team.map((m, i) => `<span class="chip ${i === 0 ? 'lead' : ''}">${esc(m)}</span>`).join('')}</div><p class="small muted">The first name is the hunter. Anyone on the team can land the word.</p></section>` : ''}
-      ${v.bangedBy ? `<p class="small muted center">${esc(v.bangedBy)} banged you. You're still hunting, with their help.</p>` : ''}
+      ${v.team.length > 1 ? `<section class="panel"><h2>${v.team[0] === v.name ? 'Your hunt' : `${esc(v.team[0])}'s hunt`}</h2><div class="chips">${v.team.map((m, i) => `<span class="chip ${i === 0 ? 'lead' : ''}">${esc(m)}</span>`).join('')}</div><p class="small muted">The first name is the hunter; the rest are helping. Anyone here can land the word.</p></section>` : ''}
+      ${v.bangedBy && v.status === 'open' ? `<p class="small muted center">${esc(v.bangedBy)} banged you. You're still hunting, with their help.</p>` : ''}
       <p class="small faint center">Your card updates by itself. Keep this link: it's your card for the whole day.</p>
     </div>`;
   }
@@ -605,7 +591,7 @@ function renderHost() {
   } else if (S.phase === 'dealt') {
     tabs = [['links', 'Send', '✉️'], ['rules', 'Rules', '📜'], ['more', 'More', '⚙️']];
   } else {
-    tabs = [['board', 'Board', '🏆'], ['teams', 'Teams', '👥'], ['log', 'Log', '🧾'], ['links', 'Links', '✉️'], ['more', 'More', '⚙️']];
+    tabs = [['board', 'Board', '🏆'], ['teams', 'Hunts', '👥'], ['log', 'Log', '🧾'], ['links', 'Links', '✉️'], ['more', 'More', '⚙️']];
   }
   if (!tabs.some((t) => t[0] === UI.tab)) UI.tab = tabs[0][0];
   const t = UI.tab;
@@ -613,7 +599,7 @@ function renderHost() {
   else if (t === 'more') body = moreHTML();
   else if (t === 'setup') body = setupHTML();
   else if (t === 'links') body = S.phase === 'dealt' ? dealtHTML() : `<section class="panel"><h2>Card links</h2><p class="small muted">Re-send a card if someone lost theirs. It's the same card.</p>${linksHTML()}</section>`;
-  else if (t === 'teams') body = `<section class="panel"><h2>Teams</h2><p class="small muted">First name is the hunter. Peek shows a team's target and word for 5 seconds: only for settling arguments.</p>${teamsHTML(S, true)}</section>`;
+  else if (t === 'teams') body = `<section class="panel"><h2>Hunts</h2><p class="small muted">First name is the hunter; the rest are helping. Peek shows a hunt's target and word for 5 seconds: only for settling arguments.</p>${teamsHTML(S, true)}</section>`;
   else if (t === 'log') body = `<section class="panel"><h2>Log</h2>${logHTML(S)}</section>`;
   else body = hostBoardHTML();
   setShell({ top: hostTop(), main: `<div class="wrap">${body}</div>`, nav: navHTML(tabs, t), cls: 'hostmode' });
@@ -649,7 +635,7 @@ function setupHTML() {
   <section class="panel"><h2>Word groups</h2><div class="groups">${groups}</div></section>
   <section class="panel"><h2>Difficulty</h2>
     <div class="seg">${['easy', 'medium', 'hard', 'mixed'].map((l) => `<button class="${S.settings.level === l ? 'on' : ''}" data-action="set-level" data-level="${l}">${LEVEL_LABEL[l]}</button>`).join('')}</div>
-    <p class="small muted">Sets each player's first word. The 2 sealed backups are each one level harder (they max out at Hard). <i>Mixed</i> picks a random starting level per player.</p>
+    <p class="small muted">Sets each player's word. After a correct call-out the fresh word is the same level. <i>Mixed</i> picks a random level per player.</p>
   </section>
   <button class="btn primary big" data-action="deal">🃏 Deal the cards</button>`;
 }
@@ -751,8 +737,7 @@ function renderModal() {
       const r = m.result;
       body = r.correct
         ? `<div class="result good"><div class="big">Caught! ✅</div><p>“<b>${esc(r.word)}</b>” is burned.</p>
-            ${r.blown ? `<p>That was <b>${P(r.hunter)}</b>'s last word, so the hunt on ${P(r.caller)} is <b>blown</b>. No points; ${P(r.hunter)}'s team joins ${P(r.caller)}'s.</p>`
-              : `<p><b>${P(r.hunter)}</b>'s card opens backup word ${r.backup} by itself.</p>`}
+            <p><b>${P(r.hunter)}</b>'s card gets a fresh word by itself.</p>
             <p class="small muted">Right guesses don't use up a call-out.</p></div>`
         : `<div class="result bad"><div class="big">Nope ❌</div><p>Wrong person or wrong word, and the page won't say which. ${P(r.caller)} has <b>${r.left}</b> call-out${r.left === 1 ? '' : 's'} left.</p></div>`;
       body += `<button class="btn big" data-action="close-modal">Done</button>`;

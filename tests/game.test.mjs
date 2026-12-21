@@ -15,13 +15,14 @@ function dealt(names = NAMES) {
 const playing = (names) => { const S = dealt(names); G.start(S); return S; };
 const idx = (S, name) => S.players.findIndex((p) => p.name === name);
 
-test('deal makes one circle with no repeated words and a token per player', () => {
+test('deal makes one circle, one word per player, no repeated words and a token per player', () => {
   for (let run = 0; run < 50; run++) {
     const S = dealt();
     const n = S.players.length;
     let p = 0; const seen = new Set();
     for (let k = 0; k < n; k++) { seen.add(p); p = S.hunts[p].target; }
     assert.equal(p, 0); assert.equal(seen.size, n);
+    assert.ok(Object.values(S.hunts).every((h) => h.words.length === 1));
     const words = Object.values(S.hunts).flatMap((h) => h.words.map((w) => w.w));
     assert.equal(new Set(words).size, words.length);
     assert.equal(new Set(Object.values(S.tokens)).size, n);
@@ -54,15 +55,15 @@ test('public view never carries open targets or any words of open hunts', () => 
   assert.equal(P.tokens, undefined);
 });
 
-test('a card holds only the live word and burned words, never sealed backups', () => {
+test('a card holds only its own live word, never anyone else\'s', () => {
   const S = playing();
   for (const { token, view } of G.cardViews(S)) {
     assert.ok(token);
     const i = S.players.findIndex((p) => p.name === view.name);
-    const H = S.hunts[i];
     const json = JSON.stringify(view);
-    assert.ok(json.includes(H.words[0].w));
-    assert.ok(!json.includes(`"${H.words[1].w}"`)); assert.ok(!json.includes(`"${H.words[2].w}"`));
+    assert.ok(json.includes(S.hunts[i].words[0].w));
+    for (const [h, H] of Object.entries(S.hunts)) if (+h !== i) assert.ok(!json.includes(`"${H.words[0].w}"`));
+    assert.equal(view.wordNo, undefined); assert.equal(view.total, undefined);
   }
 });
 
@@ -93,18 +94,47 @@ test('a helper can land the bang and gets the credit', () => {
   assert.equal(S.log.at(-1).hunter, t);
 });
 
-test('correct call-out burns the word and moves the card on; three burns blow the hunt', () => {
+test('correct call-out burns the word and deals a fresh one at the same level; the hunt never ends', () => {
   const S = playing();
   const h = 0, t = S.hunts[0].target;
-  for (let k = 0; k < 3; k++) {
-    const w = G.curWord(S, h).w;
-    const r = G.recordCallout(S, t, h, w + 's');
-    assert.ok(r.correct);
-    if (k < 2) { assert.equal(G.cardView(S, h).wordNo, k + 2); assert.deepEqual(G.cardView(S, h).burned.length, k + 1); }
+  for (let k = 0; k < 6; k++) {
+    const old = G.curWord(S, h);
+    const r = G.recordCallout(S, t, h, old.w + 's');
+    assert.ok(r.correct); assert.equal(r.blown, undefined);
+    const fresh = G.curWord(S, h);
+    assert.notEqual(fresh.w, old.w);
+    assert.equal(fresh.l, old.l);
+    const v = G.cardView(S, h);
+    assert.equal(v.status, 'open'); assert.equal(v.word.w, fresh.w); assert.equal(v.burned.length, k + 1);
   }
-  assert.equal(S.hunts[h].status, 'blown');
-  assert.equal(G.frontOf(S, h), t);
+  const all = Object.values(S.hunts).flatMap((H) => H.words.map((w) => w.w));
+  assert.equal(new Set(all).size, all.length); // fresh words never repeat one already dealt
+  assert.equal(G.frontOf(S, h), h);
   assert.equal(S.callouts[t], 3); // right guesses are free
+  // the public view still carries no open word
+  const json = JSON.stringify(G.publicView(S));
+  assert.ok(!json.includes(`"${G.curWord(S, h).w}"`));
+});
+
+test('fresh words after a call-out keep the U18 rule', () => {
+  for (let run = 0; run < 30; run++) {
+    const S = playing();
+    for (const h of Object.keys(S.hunts).map(Number)) {
+      const t = S.hunts[h].target;
+      for (let k = 0; k < 3; k++) G.recordCallout(S, t, h, G.curWord(S, h).w);
+      if (S.players[h].minor || S.players[t].minor) assert.ok(S.hunts[h].words.every((w) => w.g !== 'cheeky'));
+    }
+  }
+});
+
+test('an old 3-word deal uses its backups before dealing fresh words', () => {
+  const S = playing();
+  const H = S.hunts[0], t = H.target;
+  H.words.push({ w: 'zzbackupone', g: 'classics', l: 'hard' }, { w: 'zzbackuptwo', g: 'classics', l: 'hard' });
+  G.recordCallout(S, t, 0, H.words[0].w);
+  assert.equal(G.curWord(S, 0).w, 'zzbackupone');
+  G.recordCallout(S, t, 0, 'zzbackupone'); G.recordCallout(S, t, 0, 'zzbackuptwo');
+  assert.equal(H.words.length, 4); assert.equal(H.status, 'open');
 });
 
 test('wrong call-out costs one and never goes below zero', () => {
@@ -168,12 +198,12 @@ test('self-serve bang: hunter or helper can claim, stale target is rejected, rep
   assert.equal(G.scores(S).count[0], 2);
 });
 
-test('self-serve call-out: right guess burns, wrong costs one, checks apply', () => {
+test('self-serve call-out: right guess burns and re-deals, wrong costs one, checks apply', () => {
   const S = playing();
   const h = 0, t = S.hunts[0].target, w = G.curWord(S, h).w;
   const ok = G.applyClaim(S, { id: 1, token: S.tokens[t], kind: 'callout', payload: { accused: h, guess: w } });
   assert.deepEqual([ok.status, ok.result.correct, ok.result.word], ['applied', true, w]);
-  assert.equal(S.hunts[h].wordIdx, 1);
+  assert.equal(S.hunts[h].wordIdx, 1); assert.equal(S.hunts[h].status, 'open'); assert.equal(ok.result.blown, undefined);
   const miss = G.applyClaim(S, { id: 2, token: S.tokens[t], kind: 'callout', payload: { accused: h, guess: 'nope' } });
   assert.deepEqual([miss.result.correct, miss.result.left], [false, 2]);
   const self = G.applyClaim(S, { id: 3, token: S.tokens[t], kind: 'callout', payload: { accused: t, guess: 'x' } });

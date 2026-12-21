@@ -29,4 +29,4 @@ export const WORDS = {
 export const LEVELS = ['easy', 'medium', 'hard'];
 export const LEVEL_LABEL = { easy: 'Easy', medium: 'Medium', hard: 'Hard', mixed: 'Mixed', default: 'Default' };
 export const MAX_CALLOUTS = 3;
-export const WORDS_PER_CARD = 3; // main word + 2 sealed backups
+export const WORDS_PER_CARD = 1; // one live word; a correct call-out deals a fresh one
