@@ -187,3 +187,11 @@ test('claims are rejected outside play', () => {
   const r = G.applyClaim(S, { id: 1, token: S.tokens[0], kind: 'bang', payload: { target: S.hunts[0].target } });
   assert.equal(r.status, 'rejected');
 });
+
+test('a bang claim without a target counts against the current target', () => {
+  const S = playing();
+  const t = S.hunts[0].target;
+  const r = G.applyClaim(S, { id: 9, token: S.tokens[0], kind: 'bang', payload: {} });
+  assert.equal(r.status, 'applied');
+  assert.equal(S.log.at(-1).target, t);
+});

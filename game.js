@@ -230,8 +230,12 @@ export function checkClaim(S, i, kind, payload) {
   if (i < 0 || !S.hunts[i]) return { ok: false, reason: 'That card is from an old deal.' };
   if (kind === 'bang') {
     const lead = frontOf(S, i), L = S.hunts[lead];
-    if (!L || L.status !== 'open') return { ok: false, reason: 'Your team has no hunt left.' };
-    if (L.target !== payload?.target) return { ok: false, reason: `Your team isn't hunting ${pname(S, payload?.target)} any more. Someone may have got there first.` };
+    const who = lead === i ? "You're" : "Your team is";
+    if (!L || L.status !== 'open') return { ok: false, reason: `${who} not hunting anyone any more.` };
+    // The card sends the target it showed, so a bang can't land on a target that changed in
+    // the meantime. A card from before that existed sends none: use the current target.
+    const t = payload?.target;
+    if (Number.isInteger(t) && L.target !== t) return { ok: false, reason: `${who} not hunting ${pname(S, t)} any more. Someone may have got there first.` };
     return { ok: true, lead, target: L.target };
   }
   if (kind === 'callout') {
